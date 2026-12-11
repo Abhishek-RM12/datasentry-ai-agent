@@ -46,3 +46,5 @@ Newly registered firms receive **8 starter template accounts** (`is_demo_default
 ## 8. Reports & Audit Trail
 - Export CSV, Excel (`.xlsx` preserving currency precision), and formatted PDF reconciliation schedules from **Reports** or Step 6.
 - Inspect every login, upload, download, mapping, investigation, treatment confirmation, approval, revocation, application, verification, and export under **Audit Trail**.
+
+For security controls and known operational boundaries, see [`../SECURITY.md`](../SECURITY.md) and [`SYSTEM_LIMITATIONS.md`](./SYSTEM_LIMITATIONS.md).

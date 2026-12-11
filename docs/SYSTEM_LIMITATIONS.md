@@ -7,7 +7,7 @@
 - **No Unapproved / Autonomous Posting:** Reconciliations cannot mark `Completed` while exceptions remain open, rejected, or unverified (`Pending Verification`). Rejected items are terminal for that run and require creating a new run or out-of-band adjustment.
 
 ## 2. Multi-Currency & Precision Boundaries
-- **Supported Currencies:** Explicit ISO 4217 table in [`currency.py`](file:///d:/projects/apex/DATASENTRY/backend/app/reconciliation/currency.py) covering 0-, 2-, and 3-decimal currencies (`JPY`, `KWD`, `USD`, `INR`, `EUR`, `GBP`, etc.). Currencies outside this whitelist require adding their ISO minor-unit scale explicitly before onboarding clients in that currency.
+- **Supported Currencies:** Explicit ISO 4217 table in [`backend/app/reconciliation/currency.py`](../backend/app/reconciliation/currency.py) covering 0-, 2-, and 3-decimal currencies (`JPY`, `KWD`, `USD`, `INR`, `EUR`, `GBP`, etc.). Currencies outside this whitelist require adding their ISO minor-unit scale explicitly before onboarding clients in that currency.
 - **No Silent FX Conversion:** Cross-currency bank statements or mixed-currency transactions within a run are rejected (`HTTP 400`). No exchange-rate table or FX translation engine is implemented.
 - **Schema Storage Cap:** Database columns use `Numeric(20, 4)`, capping individual transaction/journal amounts at 16 integer digits and 4 decimal places.
 
@@ -22,4 +22,4 @@
 - **Live Gemini Latency & Free-Tier `503` Behavior:** Live probe tests verified connectivity to `gemini-3.5-flash-lite` (~121–122s latency on test network) and observed a real transient upstream `HTTP 503` gracefully degrading to `deterministic_fallback` while preserving exact monetary values and anti-injection barriers. Production deployments must monitor API quotas/latency and consider async worker queues if LLM calls exceed interactive HTTP timeouts.
 
 ## 5. Backup & Recovery Limitations
-- SQLite `datasentry.db` and `datasentry.pre_*.backup.db` files are local single-host snapshots. Automated PITR backups, cross-region replication, and synchronized `UPLOAD_STORAGE_DIR` object-storage snapshots must be provisioned by operations prior to production go-live.
+- Local SQLite database snapshots (`datasentry.db`) are single-host files only. Automated point-in-time recovery (PITR), cross-region replication, and synchronized `UPLOAD_STORAGE_DIR` object-storage backups must be provisioned by operations prior to production go-live. See [`PRODUCTION_DEPLOYMENT_GUIDE.md`](./PRODUCTION_DEPLOYMENT_GUIDE.md).

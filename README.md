@@ -1,187 +1,215 @@
-# DataSentry — AI-Powered Financial Reconciliation Agent for Accounting Firms
+# DataSentry
 
-**DataSentry** is a multi-tenant financial reconciliation workspace designed for Chartered Accountant (CA) firms, bookkeeping service providers, and accounting teams. It automates bank-statement-to-cashbook reconciliation through **deterministic `Decimal` financial arithmetic**, **Google Gemini contextual discrepancy investigation**, and **segregation-of-duties human approval gates**.
+**DataSentry** is a multi-tenant financial reconciliation workspace for accounting firms and Chartered Accountant (CA) practices. It reconciles external client bank statements against internal cashbooks by combining deterministic Python `Decimal` arithmetic, contextual exception investigation via Google Gemini, and role-enforced human approval and double-entry verification workflows.
 
-> **Hackathon Brief:** A concise 4-page technical overview and evidence summary is available in [`DATASENTRY_HACKATHON_PROJECT_BRIEF.pdf`](./DATASENTRY_HACKATHON_PROJECT_BRIEF.pdf) ([Markdown source](./DATASENTRY_HACKATHON_PROJECT_BRIEF.md)).
-
----
-
-## 1. Problem Statement
-
-Accounting practices receive client financial records across inconsistent `.csv` bank statements and `.xlsx` cashbooks—with varying column headers, date formats, currencies, bank charges, duplicate entries, clearing-date lags, and partial settlements.
-
-Reconciling these records manually in spreadsheets is slow, difficult to audit across multi-person teams, and prone to formula drift or unapproved edits to source ledger entries.
+For a concise visual overview of the system design and test evidence, see [`DATASENTRY_HACKATHON_PROJECT_BRIEF.pdf`](./DATASENTRY_HACKATHON_PROJECT_BRIEF.pdf).
 
 ---
 
-## 2. Target Users
+## Table of Contents
 
-- **Chartered Accountant (CA) Firms:** Teams requiring maker-checker segregation between Preparers, Approvers, Correction Appliers, Verifiers, and Firm Administrators.
-- **Small & Mid-Sized Accounting Practices:** Engagement teams closing monthly books for multiple client entities across diverse spreadsheet formats.
-- **Bookkeeping Service Providers:** Practices handling recurring high-volume reconciliations that need strict firm-and-client data isolation.
-- **Multi-Currency Controllers:** Teams tracking balances across 0-, 2-, and 3-decimal ISO 4217 currencies without floating-point rounding drift.
-
----
-
-## 3. How DataSentry Works
-
-DataSentry executes a guided **6-stage reconciliation workflow**:
-
-1. **Select Client:** Choose a firm-scoped client record (with strict `firm_id` tenant isolation).
-2. **Select Reconciliation Type:** Bank Statement vs. Cashbook Reconciliation.
-3. **Upload Financial Files:** Drag-and-drop `.csv` and `.xlsx` uploads validated for file signatures, OOXML macro safety (`vbaProject.bin`), row/column caps, size limits, and SHA-256 hashes inside private `storage/{firm_id}/{client_id}/{document_id}/` directories.
-4. **Confirm Column Mapping:** Auto-detects `Transaction Date`, `Description`, `Debit`, `Credit`, `Amount`, `Transaction Reference`, and `Balance` with live sample row previews and manual override.
-5. **Run Deterministic Reconciliation + Controlled Investigation:** Executes the backend pipeline—reading files, validating structure, normalizing dates and ISO 4217 `Decimal` amounts, running exact/date-drift/amount-mismatch/duplicate/bank-fee matching, queuing exceptions as `Pending Accountant Input`, and invoking Gemini (or explicitly labeled deterministic fallback/demo mode) for contextual explanations.
-6. **Review, Govern & Export:** Inspect discrepancy evidence, confirm general-ledger (GL) account heads, approve, atomically apply balanced double-entry journals, independently verify, inspect the append-only audit trail, and export `.csv`, `.xlsx`, or `.pdf` reports.
-
----
-
-## 4. Main Features
-
-- **Deterministic Multi-Pass Matching Engine:** Matches exact transactions, clearing date drift, amount variances, duplicates, and omitted bank charges using Python `Decimal` (`ROUND_HALF_UP`) and `Numeric(20, 4)` persistence.
-- **Evidence-Backed AI Investigation (`gemini-3.5-flash-lite` / OpenAI / Demo):** Summarizes likely root causes and supporting evidence cues while keeping AI strictly advisory and isolated from monetary math and ledger state transitions.
-- **Controlled Correction State Machine:** Enforces `Open -> Approved -> Pending Verification -> Verified` (plus `Rejected`, `Resolved`, and audited `Approved -> Open` revocation), blocking invalid transitions and concurrent duplicate applications/verifications with `HTTP 409 Conflict`.
-- **Double-Entry Accounting Integrity:** Creates separate `LedgerAdjustment`, `JournalEntry`, and `JournalLine` records (`Total Debits = Total Credits > 0`) while keeping original imported bank and cashbook transactions strictly immutable.
-- **Multi-Tenant RBAC & Segregation of Duties:** Five backend-enforced roles (`Associate / Preparer`, `Approver`, `Correction Applier`, `Verifier`, `Firm Administrator`) preventing preparer self-approval, applier self-verification, and cross-firm data access.
-- **Audit-Ready Reporting:** Exports summary and transaction-level schedules to CSV, multi-sheet styled XLSX, and formatted ReportLab PDF alongside append-only `AuditEvent` logs.
+- [Problem Statement](#problem-statement)
+- [Target Users](#target-users)
+- [Core Features](#core-features)
+- [How DataSentry Works](#how-datasentry-works)
+- [Architecture Overview](#architecture-overview)
+- [Technology Stack](#technology-stack)
+- [AI Investigation vs. Deterministic Processing](#ai-investigation-vs-deterministic-processing)
+- [Human Approval & Verification Workflow](#human-approval--verification-workflow)
+- [Security Architecture](#security-architecture)
+- [Project Directory Structure](#project-directory-structure)
+- [Prerequisites & Setup](#prerequisites--setup)
+- [Environment Configuration](#environment-configuration)
+- [Running the Application](#running-the-application)
+- [Running Tests](#running-tests)
+- [Demo Workflow](#demo-workflow)
+- [Known Limitations](#known-limitations)
+- [Documentation](#documentation)
 
 ---
 
-## 5. System Architecture
+## Problem Statement
 
-DataSentry enforces a strict architectural separation:
-- **Deterministic Backend = Authoritative Financial Truth:** Normalization, matching, totals, currency rules, GL balancing, RBAC/SoD checks, concurrency locks, and state transitions.
-- **Google Gemini = Contextual Investigation Only:** Interprets unstructured narrations inside sanitized `<untrusted_transaction_data>` delimiters, validated against strict non-coercive Pydantic schemas, with observable fallback tagging (`llm_gemini:...` vs. `deterministic_fallback` / `deterministic_demo`).
+Accounting practices receive client financial exports across heterogeneous `.csv` bank statements and `.xlsx` cashbooks with inconsistent column headers, varied date formats, missing bank charges, duplicate entries, clearing-date lags, and partial settlements.
+
+Performing bank-to-cashbook reconciliation manually in spreadsheets slows down monthly close cycles, makes multi-reviewer sign-off hard to track, and risks accidental edits to original financial records or floating-point rounding drift.
+
+---
+
+## Target Users
+
+- **Chartered Accountant (CA) Firms:** Teams requiring structured maker-checker review across preparers, approvers, correction appliers, and verifiers.
+- **Small & Mid-Sized Accounting Practices:** Engagement staff reconciling diverse client formats across recurring close periods.
+- **Bookkeeping Service Providers:** Multi-client teams requiring strict firm-and-client tenant separation.
+- **Multi-Currency Controllers:** Accountants reconciling 0-, 2-, and 3-decimal ISO 4217 currencies without silent currency conversion or rounding drift.
+
+---
+
+## Core Features
+
+- **Multi-Tenant Workspace Isolation:** Separate firm workspaces with database-enforced composite tenant foreign keys and opaque `HTTP 404` resource scoping.
+- **Validated File Ingestion:** `.csv` and `.xlsx` uploads validated for file extensions, binary/MIME signatures, OOXML VBA macros (`vbaProject.bin`), zip bombs (`> 60 MB`), size/row/column bounds, and SHA-256 checksums.
+- **Interactive Column Mapping & Preview:** Auto-detects `Transaction Date`, `Description`, `Debit`, `Credit`, `Amount`, `Transaction Reference`, and `Balance` with manual override and sample row inspection.
+- **Deterministic Multi-Pass Matching:** Executes exact matches, clearing date-drift matches, amount-variance checks, intra-file duplicate detection, bank charge identification, and balance summaries in Python `Decimal`.
+- **Evidence-Backed Discrepancy Investigation:** Uses Google Gemini (`gemini-3.5-flash-lite`) or OpenAI inside prompt-injection delimiters—or explicitly tagged deterministic fallback/demo mode—to summarize possible causes alongside cited rows.
+- **Double-Entry Accounting & Verification:** Generates balanced `JournalEntry` and `JournalLine` records (`Total Debits = Total Credits > 0`) upon authorized confirmation, application, and independent verification while leaving source transactions immutable.
+- **Audit Trail & Exports:** Records append-only `AuditEvent` entries across security and financial actions and exports reconciliation schedules in CSV, styled multi-sheet XLSX, and PDF formats.
+
+---
+
+## How DataSentry Works
+
+DataSentry structures reconciliation into six sequential steps:
+
+1. **Select Client:** Choose or create a client entity inside the authenticated user's firm workspace with an explicit ISO 4217 currency.
+2. **Select Reconciliation Type:** Configure a Bank Statement vs. Cashbook reconciliation run.
+3. **Upload Financial Files:** Upload `.csv` / `.xlsx` bank statements and cashbooks into firm-and-client-isolated storage.
+4. **Confirm Column Mapping:** Review detected headers and sample rows before invoking the reconciliation engine.
+5. **Reconcile & Investigate:** Normalize dates and `Decimal` amounts, run deterministic matching passes, queue exceptions as `Pending Accountant Input`, and run contextual AI or deterministic investigation.
+6. **Confirm, Approve, Apply, Verify & Export:** Confirm GL accounts (or `No GL Posting`), pass maker-checker sign-offs, verify completion, inspect the audit log, and download reports.
+
+---
+
+## Architecture Overview
+
+DataSentry is organized as a modular FastAPI backend serving a React + TypeScript single-page workspace over HTTPS JSON APIs:
 
 ```mermaid
 flowchart TB
-    FE["Presentation Tier<br/>React 18 · TypeScript · Vite · Tailwind CSS<br/>6-Stage Wizard · Split Evidence Inspector · money.ts"]
-    API["FastAPI Application & Security Layer<br/>PyJWT HS256 + DB firm_id · 5-Role RBAC & SoD · Upload Vault Guards"]
+    FE["Frontend Workspace (React 18 · TypeScript · Vite · Tailwind CSS)<br/>6-Stage Wizard · Split Evidence Inspector · String/BigInt Currency Formatter"]
+    API["FastAPI API & Tenant Security Layer<br/>HS256 JWT + DB firm_id Validation · 5-Role RBAC & SoD · Upload Guards"]
 
-    subgraph CORE["Authoritative vs. Advisory Split"]
-        DET["Deterministic Financial Engine (Authoritative)<br/>ISO 4217 Decimal Math · Matching & Variance<br/>State Machine · Balanced JournalEntry/JournalLine<br/>Atomic Locks (with_for_update / Conditional UPDATE)"]
-        AI["Controlled AI Layer (Advisory Only)<br/>11 Logged Orchestrator Tools · Gemini / OpenAI<br/>Prompt-Injection Delimiters · Strict JSON Validation<br/>Observable deterministic_fallback (No Math / Approvals)"]
+    subgraph ENGINE["Separation of Financial Authority"]
+        DET["Deterministic Financial Core<br/>ISO 4217 Decimal Math · Multi-Pass Matching · State Machine<br/>Balanced Double-Entry Journals · Atomic Locks & Constraints"]
+        AI["Controlled Investigation Layer (Advisory Only)<br/>11 Logged Tools · Gemini / OpenAI / Demo Modes<br/>Untrusted Data Delimiters · Strict Non-Coercive JSON Validation"]
     end
 
-    DB["Persistence & Private Vault<br/>SQLAlchemy 2.x (16 Models, Composite FKs)<br/>SQLite (Verified) / PostgreSQL Target (Untested)<br/>storage/{firm_id}/{client_id}/{document_id}/ · AuditEvent"]
+    DB["Persistence & Private Vault<br/>SQLAlchemy 2.x (16 Models, Composite FKs) · SQLite (Verified) / PostgreSQL Target<br/>storage/{firm_id}/{client_id}/{document_id}/ · Immutable AuditEvent"]
 
-    FE -->|"HTTPS REST JSON (Decimal Strings) + Multipart"| API
+    FE -->|"REST JSON (Decimal Strings) + Multipart Uploads + Blob Exports"| API
     API --> DET
     API --> AI
-    AI -.->|"Sanitized Read-Only Row Context"| DET
+    AI -.->|"Sanitized Read-Only Discrepancy Context"| DET
     DET --> DB
     AI -->|"AgentExecutionLog Telemetry"| DB
 ```
 
 ---
 
-## 6. Technology Stack
+## Technology Stack
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, Axios, Lucide React, Recharts, integer/string `money.ts` formatter |
+| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, Axios, Lucide React, Recharts |
 | **Backend** | Python 3.13, FastAPI, Uvicorn, Pydantic v2, Pydantic Settings, PyJWT, HTTPX |
-| **Data Processing & Reports** | Python `Decimal`, Pandas, OpenPyXL (`.xlsx`), Python `csv`, ReportLab (`.pdf`) |
-| **Persistence** | SQLAlchemy 2.x (16 ORM models with composite tenant FKs), SQLite (verified locally), PostgreSQL `16` via `psycopg[binary]` (configured target; runtime untested) |
-| **AI Provider Integration** | Google Gemini Developer API (`gemini-3.5-flash-lite`) with OpenAI & Deterministic Demo/Fallback modes |
-| **Testing** | Pytest, FastAPI `TestClient`, TypeScript `tsc -b`, Vite production bundler |
+| **Financial & File Processing** | Python `Decimal`, Pandas, OpenPyXL (`.xlsx`), Python `csv`, ReportLab (`.pdf`) |
+| **Database** | SQLAlchemy 2.x (16 relational models), SQLite (verified locally), PostgreSQL (`psycopg[binary]` target for production) |
+| **AI Integration** | Google Gemini API (`gemini-3.5-flash-lite`), OpenAI-compatible mode, deterministic fallback/demo synthesizer |
+| **Verification** | Pytest, FastAPI `TestClient`, TypeScript compiler (`tsc -b`), Vite bundler |
 
 ---
 
-## 7. Security & Human-in-the-Loop Approach
+## AI Investigation vs. Deterministic Processing
 
-1. **No AI Authority Over Money or Approvals:** Gemini cannot compute balances, select GL accounts, or advance exception states; untrusted narrations are sanitized inside `<untrusted_transaction_data>` delimiters.
-2. **Pending Accountant Input Escalation:** Unconfirmed discrepancies default to `Pending Accountant Input` and block approval (`HTTP 409`) until an authorized `Approver` selects active firm `AccountHead`s or explicitly marks `No GL Posting`.
-3. **Firm-Level Tenant Isolation:** Every tenant-owned record carries `firm_id` plus database-level composite foreign keys; cross-firm IDs return opaque `HTTP 404` responses, and uploads reside outside static web serving under `storage/{firm_id}/{client_id}/{document_id}/`.
-4. **Precision & Immutability:** Monetary API responses serialize `Decimal` values as exact strings (e.g., `"1250.50"`, `"12.345"`), disallow implicit float math and cross-currency mismatches, and never mutate original source transactions.
-5. **Production Configuration Guards:** Setting `ENVIRONMENT=production` blocks default `SECRET_KEY`, `AUTH_MODE=demo`, wildcard `CORS_ORIGINS`, sample downloads, diagnostic probes, and raw error tracebacks.
+DataSentry enforces a strict functional boundary between deterministic code and LLM output:
 
-See [`SECURITY.md`](./SECURITY.md) for the complete security architecture.
+- **Deterministic Backend (Authoritative Financial Truth):** All file parsing, ISO 4217 decimal scaling (`0`, `2`, or `3` decimal places with `ROUND_HALF_UP`), matching logic, totals, difference calculations, journal balancing, RBAC permissions, Segregation of Duties checks, and exception state transitions execute solely in deterministic Python and SQLAlchemy code. Monetary values are serialized in JSON as exact decimal strings (such as `"1250.50"` or `"12.345"`).
+- **Gemini Investigation Layer (Advisory Context Only):** Unstructured transaction descriptions are sanitized (`<` / `>` neutralized, control characters stripped) inside `<untrusted_transaction_data>` boundaries before being passed to Gemini. Model responses are validated with strict non-coercive Pydantic rules and tagged explicitly by provenance (`llm_gemini:<model>`, `deterministic_fallback`, or `deterministic_demo`). The model cannot compute authoritative balances, assign GL accounts, or approve, apply, or verify adjustments.
 
 ---
 
-## 8. Project Structure
+## Human Approval & Verification Workflow
+
+Every financial adjustment follows an explicit backend-enforced state machine and four-step governance lifecycle:
+
+```text
+Open ──► Approved ──► Pending Verification ──► Verified
+  │         │
+  ├──► Rejected       └──► (Authorized Revocation) ──► Open
+  └──► Resolved (pre-approval manual resolution only)
+```
+
+1. **Prepare & Triage (`Associate / Preparer`):** Uploads files, executes reconciliation, and initiates investigation. Exceptions enter `Open` with `Pending Accountant Input`.
+2. **Confirm GL & Approve (`Approver`):** Reviews evidence, confirms active debit/credit GL `AccountHead`s totaling the deterministic variance (or explicitly marks `No GL Posting`), and approves (`Open -> Approved`). Blocked by `HTTP 409` without treatment confirmation.
+3. **Apply Adjustment (`Correction Applier`):** Atomically generates one `LedgerAdjustment` and (if GL-applicable) one balanced `JournalEntry` + `JournalLine` set (`Approved -> Pending Verification`), leaving source `TransactionRecord` rows unchanged.
+4. **Independent Verification (`Verifier`):** Verifies the adjustment (`Pending Verification -> Verified`). When Segregation of Duties is active, preparers cannot approve their own runs and appliers cannot verify their own adjustments (`HTTP 403`). A reconciliation run only moves to `Completed` once zero unresolved or unverified exceptions remain.
+
+---
+
+## Security Architecture
+
+- **Authentication & Firm Binding:** Salted PBKDF2-SHA256 (`120,000` iterations) password hashes and HS256 JWTs checked against authoritative database `user.firm_id` on every request; inactive users and cross-firm identifiers are rejected (`HTTP 403` / opaque `HTTP 404`).
+- **Role-Based Access Control:** Enforces five canonical backend roles (`Associate / Preparer`, `Approver`, `Correction Applier`, `Verifier`, `Firm Administrator`), isolating administrative user/account configuration from financial sign-off permissions.
+- **Database Integrity & Concurrency Locks:** Uses composite parent-child foreign keys, `UNIQUE` constraints on adjustments and journals, conditional status updates, and `with_for_update()` row locking on PostgreSQL dialects.
+- **Upload Vault & Secret Protection:** Stores uploads outside public routes under `storage/{firm_id}/{client_id}/{document_id}/` with randomized server filenames and path-containment verification; API keys remain strictly server-side and are scrubbed from diagnostics and logs.
+- **Production Hardening:** Setting `ENVIRONMENT=production` blocks default development secrets, `AUTH_MODE=demo`, wildcard `CORS_ORIGINS`, sample data endpoints, development diagnostic probes, and stack traces in API responses.
+
+Refer to [`SECURITY.md`](./SECURITY.md) for security controls and vulnerability disclosure instructions.
+
+---
+
+## Project Directory Structure
 
 ```text
 DATASENTRY/
 ├── backend/
 │   ├── app/
 │   │   ├── agents/           # llm_service.py (Gemini/OpenAI/Demo + diagnostics) & 11-tool orchestrator.py
-│   │   ├── api/              # auth.py, users.py, clients.py, documents.py, reconciliations.py, operations.py
+│   │   ├── api/              # auth, users, clients, documents, reconciliations, operations routers
 │   │   ├── audit/            # Append-only AuditEvent service
 │   │   ├── core/             # config.py, database.py, migrations.py, rbac.py, security.py
 │   │   ├── file_processing/  # processor.py (signature, macro, zip-bomb & column validation)
 │   │   ├── models/           # entities.py (16 SQLAlchemy ORM models)
 │   │   ├── reconciliation/   # engine.py, accounting.py, state_machine.py, currency.py
-│   │   ├── reports/          # generator.py (CSV, XLSX, ReportLab PDF)
-│   │   ├── schemas/          # schemas.py (Pydantic v2 decimal-string serialization)
-│   │   ├── services/         # seed_data.py (demo-only synthetic firm & dataset seeder)
-│   │   └── main.py           # FastAPI entry point, lifespan migrations, CORS & safe error handlers
-│   ├── scripts/              # test_gemini_live.py (manual live Gemini probe)
-│   ├── tests/                # Pytest regression, RBAC, SoD, state machine, concurrency & security suites
+│   │   ├── reports/          # generator.py (CSV, XLSX, ReportLab PDF exporters)
+│   │   ├── schemas/          # Pydantic v2 request/response schemas
+│   │   ├── services/         # seed_data.py (development/demo workspace seeder)
+│   │   └── main.py           # FastAPI entry point, lifespan hooks, CORS & safe error handlers
+│   ├── scripts/
+│   │   └── test_gemini_live.py
+│   ├── tests/                # Pytest test suite (10 test modules + conftest.py)
 │   ├── pytest.ini
 │   └── requirements.txt
+├── docs/
+│   ├── ACCOUNTANT_SETUP_GUIDE.md
+│   ├── PRODUCTION_DEPLOYMENT_GUIDE.md
+│   └── SYSTEM_LIMITATIONS.md
 ├── frontend/
 │   ├── src/
-│   │   ├── components/       # EvidenceInspector.tsx, ui/ (Badge, Skeleton, Toast)
-│   │   ├── layouts/          # AppShell.tsx (collapsible 8-module navigation)
+│   │   ├── components/       # EvidenceInspector.tsx & shared UI components
+│   │   ├── layouts/          # Collapsible AppShell navigation
 │   │   ├── pages/            # Auth, Overview, Clients, Reconciliation, Transactions, Exceptions, Reports, AuditTrail, Settings
-│   │   ├── services/         # api.ts (Axios client, typed wrappers, blob export downloader)
-│   │   ├── types/            # index.ts (string-monetary domain interfaces)
-│   │   └── utils/            # money.ts (BigInt / decimal-string precision formatter)
-│   └── package.json
-├── sample_data/              # Synthetic demo CSV/XLSX statements (Meridian & Kestrel)
-├── .env.example              # Safe template configuration (placeholders only)
+│   │   ├── services/         # Typed Axios API client and blob downloader
+│   │   ├── types/            # TypeScript domain interfaces
+│   │   └── utils/            # Precision-preserving money formatting helpers
+│   ├── package.json
+│   └── vite.config.ts
+├── sample_data/              # Synthetic demo CSV bank statements & XLSX cashbooks
+├── .env.example              # Placeholder environment configuration template
 ├── .gitignore
-├── docker-compose.yml        # Optional local PostgreSQL 16 container
-├── SECURITY.md
-├── PRODUCTION_DEPLOYMENT_GUIDE.md
-├── ACCOUNTANT_SETUP_GUIDE.md
-├── SYSTEM_LIMITATIONS.md
 ├── DATASENTRY_HACKATHON_PROJECT_BRIEF.pdf
-├── PHASE_8_SECURITY_REVIEW_REPORT.md
-└── DATASENTRY_FINAL_PROJECT_COMPLETION_REPORT.md
+├── docker-compose.yml        # Optional local PostgreSQL 16 service
+├── README.md
+└── SECURITY.md
 ```
 
 ---
 
-## 9. Installation & Local Setup
+## Prerequisites & Setup
 
 ### Prerequisites
-- Python `3.11+` (verified on Python `3.13`)
+- Python `3.11+` (`3.13` used in development)
 - Node.js `18+` and `npm`
 - Optional: Docker (`docker-compose.yml`) or PostgreSQL `15+`
 
-### 1. Configure Environment Variables
-Copy `.env.example` into `backend/.env` (or project root `.env`) and customize as needed:
-
-```powershell
-# PowerShell
-Copy-Item .env.example backend\.env
-```
+### Installation
 
 ```bash
-# macOS / Linux
-cp .env.example backend/.env
+git clone https://github.com/Abhishek-RM12/datasentry-ai-agent.git
+cd datasentry-ai-agent
 ```
 
-Key environment variables (never commit `.env` or real credentials):
-
-| Variable | Default / Example | Purpose |
-| :--- | :--- | :--- |
-| `ENVIRONMENT` | `development` | `development`, `staging`, or `production` (enforces strict security checks) |
-| `AUTH_MODE` | `demo` | `demo` enables demo workspace seeding & quick role presets; `production` disables them |
-| `DATABASE_URL` | `sqlite:///./datasentry.db` | SQLAlchemy connection string (`postgresql+psycopg://...` recommended in production) |
-| `DIRECT_URL` | *(empty)* | Optional direct non-pooled PostgreSQL URL |
-| `SECRET_KEY` | dev placeholder | HS256 JWT signing key (must be `>=32` random characters in production) |
-| `LLM_PROVIDER` | `none` | `none`, `gemini`, or `openai` |
-| `LLM_API_KEY` | *(empty)* | Provider API key (never exposed to frontend or logs) |
-| `LLM_MODEL` | `gemini-3.5-flash-lite` | Configured LLM model identifier |
-| `UPLOAD_STORAGE_DIR` | `./storage` | Tenant-isolated document storage root |
-| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Explicit allowed origins (wildcard `*` is rejected) |
-| `SMTP_*` | *(optional locally)* | SMTP host/port/user/password/TLS settings for team invites & password resets |
-
-### 2. Install & Run the Backend
+### Backend Setup
 
 ```bash
 cd backend
@@ -189,60 +217,113 @@ python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # macOS/Linux:        source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-On startup (`ENVIRONMENT=development` and `AUTH_MODE=demo`), FastAPI applies schema migrations, initializes SQLite tables, and seeds synthetic sample firms in `sample_data/`. Swagger API docs run at `http://127.0.0.1:8000/docs`.
-
-### 3. Install & Run the Frontend
+### Frontend Setup
 
 ```bash
 cd frontend
 npm install
-npm run dev
 ```
-
-Open `http://127.0.0.1:5173/`.
 
 ---
 
-## 10. Running Tests & Verification
+## Environment Configuration
+
+Copy `.env.example` to `backend/.env` (or root `.env`) before starting locally:
+
+```powershell
+# Windows PowerShell (from repository root)
+Copy-Item .env.example backend\.env
+```
 
 ```bash
-# Backend automated test suite (runs against isolated temp SQLite DBs & mocked HTTP)
+# macOS/Linux (from repository root)
+cp .env.example backend/.env
+```
+
+| Variable | Default / Example | Description |
+| :--- | :--- | :--- |
+| `ENVIRONMENT` | `development` | `development`, `staging`, or `production` |
+| `AUTH_MODE` | `demo` | Enables synthetic demo seeding when `demo`; must be `production` in prod |
+| `DATABASE_URL` | `sqlite:///./datasentry.db` | SQLAlchemy DSN (`postgresql+psycopg://...` recommended in production) |
+| `DIRECT_URL` | *(empty)* | Optional non-pooled PostgreSQL connection string for setup |
+| `SECRET_KEY` | dev placeholder | JWT HS256 secret (non-default `>=32` characters required in production) |
+| `LLM_PROVIDER` | `none` | `none`, `gemini`, or `openai` |
+| `LLM_API_KEY` | *(empty)* | Server-side AI API key (never committed or exposed to frontend) |
+| `LLM_MODEL` | `gemini-3.5-flash-lite` | Target model identifier |
+| `UPLOAD_STORAGE_DIR` | `./storage` | Isolated upload directory root |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Explicit allowed origins (wildcards rejected) |
+| `VITE_API_BASE_URL` | `http://127.0.0.1:8000/api` | API base URL used by the Vite frontend |
+| `SMTP_*` | *(optional locally)* | Outbound SMTP settings for production email integration |
+
+---
+
+## Running the Application
+
+Start both services in separate terminals from the repository root:
+
+```bash
+# Terminal 1: Backend API (http://127.0.0.1:8000, docs at /docs)
+cd backend
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+# Terminal 2: Frontend UI (http://127.0.0.1:5173)
+cd frontend
+npm run dev
+```
+
+*(Optional local PostgreSQL container: `docker compose up -d` and update `DATABASE_URL` in `backend/.env`.)*
+
+---
+
+## Running Tests
+
+```bash
+# Backend unit, security, concurrency, precision & integration test suite
 cd backend
 pytest -v
 
-# Optional: manual live Gemini connectivity & discrepancy probe (requires LLM_PROVIDER=gemini & valid LLM_API_KEY in backend/.env)
+# Optional live Gemini API probe (requires valid LLM_PROVIDER=gemini & LLM_API_KEY in backend/.env)
 python scripts/test_gemini_live.py
 
-# Frontend TypeScript check & production build
+# Frontend TypeScript check and Vite production bundle
 cd frontend
 npm run build
 ```
 
----
-
-## 11. Synthetic Demo Workflow
-
-When `ENVIRONMENT=development` and `AUTH_MODE=demo`, DataSentry provisions sample synthetic data (`sample_data/` — Meridian Logistics & Kestrel Manufacturing) and demo personas (default sign-in shown on the login screen: `arjun.mehta@apexca.demo` / `DemoCA2026!`, disabled whenever `ENVIRONMENT=production` or `AUTH_MODE=production`).
-
-To walk through the full controlled lifecycle:
-1. Sign in (or register a new isolated firm as **Firm Administrator**).
-2. Create an accountant team across distinct roles (`Associate / Preparer`, `Approver`, `Correction Applier`, `Verifier`) under **Settings**.
-3. Start a **Reconciliation** run, upload bank statement & cashbook files, verify mappings, and execute the pipeline.
-4. Inspect exceptions in the **Evidence Inspector**, investigate with Gemini, confirm GL accounts, approve as `Approver`, apply adjustment as `Correction Applier`, and independently verify as `Verifier`.
-5. Export the completed reconciliation report (`.csv`, `.xlsx`, `.pdf`) and inspect **Audit Trail**.
+Recent local verification against SQLite (`conftest.py` isolated temp databases, mocked external HTTP) passed `56 / 56` `pytest -v` cases (`1` Starlette deprecation warning) and `tsc -b && vite build` (`2,254` modules). See [`docs/SYSTEM_LIMITATIONS.md`](./docs/SYSTEM_LIMITATIONS.md) for what has not yet been tested at runtime.
 
 ---
 
-## 12. Known Limitations & Deployment Readiness
+## Demo Workflow
 
-**Readiness Verdict:** Verified for **controlled demonstration and supervised staging evaluation**; **not yet certified for unattended public production** until the unverified cutover gates below are completed.
+When `ENVIRONMENT=development` and `AUTH_MODE=demo`, startup initializes the SQLite schema and seeds synthetic datasets in `sample_data/` (`meridian_*` and `kestrel_*`). Demo mode and default demo login presets (`arjun.mehta@apexca.demo` / `DemoCA2026!`) are strictly disabled whenever `ENVIRONMENT=production` or `AUTH_MODE=production`.
 
-- **PostgreSQL Runtime (`NOT TESTED` locally):** Application logic uses SQLAlchemy with dialect-aware `with_for_update()` locking and `psycopg[binary]`, and unit/concurrency/FK tests passed on SQLite, **but PostgreSQL runtime execution has not yet been tested in this environment**.
-- **Post-Patch Live Browser Re-Check (`NOT TESTED`):** A full 5-role Chrome walkthrough passed prior to final UI/timeout patches (`0` console errors); interactive browser re-verification of those post-QA fixes remains pending.
-- **No External Accounting ERP Sync:** `JournalEntry` and `LedgerAdjustment` records are stored inside DataSentry only; DataSentry does **not** post directly to Tally, Zoho Books, QuickBooks, or Xero.
-- **Accountant & Infrastructure Prerequisites:** Each newly provisioned firm receives 8 starter template `AccountHead` rows that must be reviewed/customized by a qualified accountant; live `SMTP_*` delivery, HTTPS TLS termination, reverse-proxy rate limiting, and strong production secrets must be configured before public launch.
+To explore the complete workflow locally:
+1. Sign in via Demo Mode or register a new firm as **Firm Administrator**.
+2. Review starter account heads and optionally create distinct role users under **Settings**.
+3. Start a new reconciliation under **Reconciliation**, upload a bank statement and cashbook, confirm column mappings, and execute the pipeline.
+4. Inspect discrepancies in the **Evidence Inspector**, trigger investigation, confirm GL heads, approve as `Approver`, apply as `Correction Applier`, and verify as `Verifier`.
+5. Download reconciliation reports (`.csv`, `.xlsx`, `.pdf`) and inspect **Audit Trail**.
 
-See [`SYSTEM_LIMITATIONS.md`](./SYSTEM_LIMITATIONS.md), [`PRODUCTION_DEPLOYMENT_GUIDE.md`](./PRODUCTION_DEPLOYMENT_GUIDE.md), [`ACCOUNTANT_SETUP_GUIDE.md`](./ACCOUNTANT_SETUP_GUIDE.md), and [`DATASENTRY_FINAL_PROJECT_COMPLETION_REPORT.md`](./DATASENTRY_FINAL_PROJECT_COMPLETION_REPORT.md) for full details.
+---
+
+## Known Limitations
+
+- **PostgreSQL Runtime (`NOT TESTED` locally):** Application queries include dialect-aware `with_for_update()` locking and `psycopg[binary]`, and unit/concurrency/FK suites passed on SQLite, but PostgreSQL runtime execution has not yet been verified against a live PostgreSQL server.
+- **No External Accounting Software Sync:** Adjustments and double-entry `JournalEntry` records are persisted internally inside DataSentry; automatic posting to Tally, Zoho Books, QuickBooks, or Xero is not implemented.
+- **Accountant Chart of Accounts Setup Required:** Each firm starts with 8 reference `AccountHead` records that must be customized by a firm administrator or accountant before production use.
+- **Operational & Post-Patch Browser Prerequisites:** Password-reset/invite `SMTP_*` email transport, reverse-proxy rate limiting, production environment configuration, and a final post-patch interactive browser check remain pending prior to unattended public deployment.
+
+---
+
+## Documentation
+
+- [`SECURITY.md`](./SECURITY.md) — Vulnerability reporting, authentication, tenant isolation, RBAC, SoD, and upload security controls.
+- [`docs/ACCOUNTANT_SETUP_GUIDE.md`](./docs/ACCOUNTANT_SETUP_GUIDE.md) — Firm setup, role assignment, Chart of Accounts configuration, and approval workflow guide.
+- [`docs/PRODUCTION_DEPLOYMENT_GUIDE.md`](./docs/PRODUCTION_DEPLOYMENT_GUIDE.md) — Production mode vs. demo mode, environment configuration, PostgreSQL setup, reverse proxy, and backups.
+- [`docs/SYSTEM_LIMITATIONS.md`](./docs/SYSTEM_LIMITATIONS.md) — Honest inventory of accounting boundaries, unverified runtime targets, and operational prerequisites.
+- [`DATASENTRY_HACKATHON_PROJECT_BRIEF.pdf`](./DATASENTRY_HACKATHON_PROJECT_BRIEF.pdf) — 4-page technical project brief covering problem, architecture, safety controls, and test evidence.

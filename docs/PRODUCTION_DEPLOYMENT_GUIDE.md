@@ -19,7 +19,7 @@
 | Exception error details | Exception type name returned | Generic `"An unexpected internal server error occurred."` |
 
 ## 3. Environment Variables Reference
-See [`.env.example`](file:///d:/projects/apex/DATASENTRY/.env.example) for a safe placeholder template (never commit `.env`, API keys, or `*.db` backups).
+See [`../.env.example`](../.env.example) for a safe placeholder template (never commit `.env`, API keys, or `*.db` backups).
 
 - `ENVIRONMENT`: `development` | `staging` | `production` (must be `production` in prod).
 - `AUTH_MODE`: `demo` | `production` (must be `production` when `ENVIRONMENT=production`).
@@ -53,7 +53,7 @@ createdb datasentry
 DATABASE_URL="postgresql+psycopg://datasentry:STRONG_PASSWORD@127.0.0.1:5432/datasentry" \
   python -c "import app.models.entities; from app.core.database import Base, engine; Base.metadata.create_all(bind=engine)"
 ```
-*(Note: Automatic SQLite table-rebuild migrations in `migrations.py` apply only to SQLite; manage incremental PostgreSQL DDL changes via Alembic migrations before starting app workers.)*
+*(Note: Initial PostgreSQL tables are created via `Base.metadata.create_all`; automatic table-rebuild helpers in `backend/app/core/migrations.py` apply to SQLite only. Manage future incremental PostgreSQL schema changes through an explicit migration tool such as Alembic before starting app workers. Refer to [`SYSTEM_LIMITATIONS.md`](./SYSTEM_LIMITATIONS.md) and [`../SECURITY.md`](../SECURITY.md) for production constraints.)*
 
 ### Frontend Production Build
 ```bash
